@@ -167,7 +167,7 @@ class YoutubeService:
                 # If aspect ratio is close enough to target, just convert and save if needed
                 if abs(current_aspect - target_aspect) < 0.05:
                     if img.mode != "RGB" or img.format != "JPEG":
-                        img.save(image_path, "JPEG")
+                        img.save(image_path, "JPEG", quality=95, optimize=True)
                     return True
                     
                 logger.info(f"Resizing image {image_path} from aspect ratio {current_aspect:.2f} to {target_aspect:.2f}")
@@ -184,7 +184,7 @@ class YoutubeService:
                     bottom = top + new_height
                     img_cropped = img.crop((0, top, width, bottom))
                 
-                img_cropped.save(image_path, "JPEG")
+                img_cropped.save(image_path, "JPEG", quality=95, optimize=True)
                 return True
         except Exception as e:
             logger.warning(f"Failed to process image aspect ratio: {e}")
@@ -244,8 +244,12 @@ class YoutubeService:
                 video_id = content_details.get("videoId") or snippet.get("resourceId", {}).get("videoId")
                 
                 if video_id:
-                    thumb_url = snippet.get("thumbnails", {}).get("high", {}).get("url") or \
-                                snippet.get("thumbnails", {}).get("default", {}).get("url")
+                    thumbs = snippet.get("thumbnails", {})
+                    thumb_url = thumbs.get("maxres", {}).get("url") or \
+                                thumbs.get("standard", {}).get("url") or \
+                                thumbs.get("high", {}).get("url") or \
+                                thumbs.get("medium", {}).get("url") or \
+                                thumbs.get("default", {}).get("url")
                                 
                     videos.append({
                         "id": video_id,

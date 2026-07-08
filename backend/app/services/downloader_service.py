@@ -89,10 +89,17 @@ class DownloaderService:
                     playlist_title = info.get('title') or "Playlist Sem Título"
                     playlist_desc = info.get('description') or ""
                     
-                    # Extract playlist thumbnail
-                    playlist_thumb = info.get('thumbnail')
-                    if not playlist_thumb and info.get('thumbnails'):
+                    # Extract playlist thumbnail (prioritize high resolution from thumbnails list)
+                    playlist_thumb = None
+                    if info.get('thumbnails'):
                         playlist_thumb = info['thumbnails'][-1].get('url')
+                    if not playlist_thumb:
+                        playlist_thumb = info.get('thumbnail')
+                    
+                    # Clean query parameters to avoid resized/low-quality versions
+                    if playlist_thumb and ('youtube.com' in playlist_thumb or 'ytimg.com' in playlist_thumb):
+                        if '?' in playlist_thumb:
+                            playlist_thumb = playlist_thumb.split('?')[0]
                         
                     for entry in info['entries']:
                         if entry:
@@ -112,9 +119,12 @@ class DownloaderService:
             logger.error(f"Error extracting metadata from {source_url}: {e}")
             raise ValueError(f"Failed to load URL metadata: {str(e)}")
 
+        valid_videos = [v for v in videos if v is not None]
+        self._resolve_thumbnails_in_parallel(valid_videos)
+
         return {
             "playlist": playlist_metadata,
-            "videos": [v for v in videos if v is not None]
+            "videos": valid_videos
         }
 
     def download_video(self, video_id: str, progress_callback: Callable[[float], None] = None) -> tuple[str, dict]:
@@ -174,9 +184,16 @@ class DownloaderService:
             video_id = video_id.split('v=')[-1].split('&')[0]
 
         # Extract thumbnails
-        thumbnail_url = entry.get('thumbnail')
-        if not thumbnail_url and entry.get('thumbnails'):
+        thumbnail_url = None
+        if entry.get('thumbnails'):
             thumbnail_url = entry['thumbnails'][-1].get('url')
+        if not thumbnail_url:
+            thumbnail_url = entry.get('thumbnail')
+
+        # Clean query parameters to avoid resized/low-quality versions
+        if thumbnail_url and ('youtube.com' in thumbnail_url or 'ytimg.com' in thumbnail_url):
+            if '?' in thumbnail_url:
+                thumbnail_url = thumbnail_url.split('?')[0]
 
         duration_sec = entry.get('duration')
         duration_str = ""
@@ -195,7 +212,7 @@ class DownloaderService:
             "id": video_id,
             "title": entry.get('title', 'Unknown Title'),
             "description": entry.get('description', ''),
-            "thumbnail_url": thumbnail_url or f"https://img.youtube.com/vi/{video_id}/0.jpg",
+            "thumbnail_url": thumbnail_url or f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg",
             "duration": duration_str,
             "published_at": published_at,
             "view_count": entry.get('view_count', 0),
@@ -205,3 +222,36 @@ class DownloaderService:
             "category_id": entry.get('category_id', '22'),
             "default_language": entry.get('language', 'pt')
         }
+
+    @staticmethod
+    def _get_best_youtube_thumbnail(video_id: str) -> str:
+        """Return the highest quality thumbnail URL that actually exists for a YouTube video."""
+        import urllib.request
+        
+        # Order from highest to lowest quality
+        resolutions = ["maxresdefault", "sddefault", "hqdefault", "mqdefault", "default"]
+        
+        for res in resolutions:
+            url = f"https://img.youtube.com/vi/{video_id}/{res}.jpg"
+            try:
+                req = urllib.request.Request(url, method="HEAD")
+                req.add_header('User-Agent', 'Mozilla/5.0')
+                with urllib.request.urlopen(req, timeout=1.0) as resp:
+                    if resp.status == 200:
+                        return url
+            except Exception:
+                continue
+                
+        return f"https://img.youtube.com/vi/{video_id}/hqdefault.jpg"
+
+    def _resolve_thumbnails_in_parallel(self, videos: List[Dict[str, Any]]) -> None:
+        """Resolve the best thumbnail URLs for all videos in parallel using a ThreadPoolExecutor."""
+        from concurrent.futures import ThreadPoolExecutor
+        
+        def update_video_thumb(video: Dict[str, Any]):
+            vid = video.get("id")
+            if vid and len(vid) == 11:
+                video["thumbnail_url"] = self._get_best_youtube_thumbnail(vid)
+                
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            list(executor.map(update_video_thumb, videos))
